@@ -1,0 +1,110 @@
+name: PR Checks
+
+on:
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+
+      - name: Install Dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Run Laravel Pint
+        run: ./vendor/bin/pint --test
+
+      - name: Run PHPStan
+        run: ./vendor/bin/phpstan analyse --no-progress --memory-limit=512M
+
+  check-credentials:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for hardcoded credentials
+        run: |
+          # Check for common credential patterns (but allow placeholder/fake values)
+          if grep -r -i "api_key.*=.*['\"]sk-" --include="*.php" --include="*.md" --include="*.yml" --include="*.yaml" --include="*.json" --include="*.env*" . 2>/dev/null | grep -v "example\|placeholder\|fake\|test\|demo\|your_"; then
+            echo "ERROR: Potential real API key found!"
+            exit 1
+          fi
+          
+          if grep -r -i "password.*=.*[^'\"]*[a-z].*[0-9].*[A-Z]" --include="*.php" --include="*.md" --include="*.yml" --include="*.yaml" --include="*.json" --include="*.env*" . 2>/dev/null | grep -v "example\|placeholder\|fake\|test\|demo\|secret\|your_\|DB_PASSWORD"; then
+            echo "ERROR: Potential real password found!"
+            exit 1
+          fi
+          
+          echo "Credential check passed!"
+
+  test-quick:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: secret
+          MYSQL_DATABASE: factorialhub_test_platform
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo, pdo_mysql, intl, zip, gd, bcmath, redis
+
+      - name: Copy .env
+        run: cp .env.example .env.testing
+
+      - name: Update .env.testing
+        run: |
+          sed -i 's/APP_ENV=.*/APP_ENV=testing/' .env.testing
+          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env.testing
+          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=secret/' .env.testing
+          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env.testing
+
+      - name: Install Dependencies
+        run: composer install --no-interaction --prefer-dist --optimize-autoloader
+
+      - name: Generate Key
+        run: php artisan key:generate --env=testing
+
+      - name: Wait for MySQL
+        run: |
+          until mysqladmin ping -h 127.0.0.1 -u root -psecret --silent; do
+            sleep 2
+          done
+
+      - name: Create Test Database
+        run: mysql -h 127.0.0.1 -u root -psecret -e "CREATE DATABASE IF NOT EXISTS factorialhub_tenant_test;"
+
+      - name: Run Migrations
+        run: |
+          php artisan migrate --database=platform --path=database/migrations/platform --force --env=testing
+          php artisan migrate --database=platform --path=database/migrations/tenant --force --env=testing
+
+      - name: Run Unit Tests Only (Quick)
+        run: ./vendor/bin/phpunit --testsuite=Unit --colors=never
+        env:
+          DB_CONNECTION: platform
+          DB_PLATFORM_HOST: 127.0.0.1
+          DB_PLATFORM_DATABASE: factorialhub_test_platform
+          DB_PLATFORM_USERNAME: root
+          DB_PLATFORM_PASSWORD: secret
+          REDIS_HOST: 127.0.0.1

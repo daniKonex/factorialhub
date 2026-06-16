@@ -1,0 +1,135 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  # Test Job
+  test:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: secret
+          MYSQL_DATABASE: factorialhub_test_platform
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=3
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo, pdo_mysql, intl, zip, gd, bcmath, redis, sockets
+          coverage: xdebug
+
+      - name: Copy .env
+        run: cp .env.example .env.testing
+
+      - name: Update .env.testing
+        run: |
+          sed -i 's/DB_CONNECTION=.*/DB_CONNECTION=platform/' .env.testing
+          sed -i 's/DB_HOST=.*/DB_HOST=127.0.0.1/' .env.testing
+          sed -i 's/DB_DATABASE=.*/DB_DATABASE=factorialhub_test_platform/' .env.testing
+          sed -i 's/DB_USERNAME=.*/DB_USERNAME=root/' .env.testing
+          sed -i 's/DB_PASSWORD=.*/DB_PASSWORD=secret/' .env.testing
+          sed -i 's/REDIS_HOST=.*/REDIS_HOST=127.0.0.1/' .env.testing
+          sed -i 's/APP_ENV=.*/APP_ENV=testing/' .env.testing
+          sed -i 's/APP_KEY=.*/APP_KEY=base64:testkey1234567890abcdefghijklmnopq/' .env.testing
+
+      - name: Install Dependencies
+        run: composer install --no-interaction --prefer-dist --optimize-autoloader
+
+      - name: Generate Key
+        run: php artisan key:generate --env=testing
+
+      - name: Wait for MySQL
+        run: |
+          until mysqladmin ping -h 127.0.0.1 -u root -psecret --silent; do
+            echo 'Waiting for MySQL...'
+            sleep 2
+          done
+
+      - name: Create Test Tenant Database
+        run: mysql -h 127.0.0.1 -u root -psecret -e "CREATE DATABASE IF NOT EXISTS factorialhub_tenant_test;"
+
+      - name: Run Platform Migrations
+        run: php artisan migrate --database=platform --path=database/migrations/platform --force --env=testing
+
+      - name: Run Tenant Migrations
+        run: php artisan migrate --database=platform --path=database/migrations/tenant --force --env=testing
+
+      - name: Run PHPUnit Tests
+        run: ./vendor/bin/phpunit --coverage-text --colors=never
+        env:
+          DB_CONNECTION: platform
+          DB_PLATFORM_HOST: 127.0.0.1
+          DB_PLATFORM_DATABASE: factorialhub_test_platform
+          DB_PLATFORM_USERNAME: root
+          DB_PLATFORM_PASSWORD: secret
+          REDIS_HOST: 127.0.0.1
+
+      - name: Run Code Style Check
+        run: ./vendor/bin/pint --test
+
+      - name: Run Static Analysis
+        run: ./vendor/bin/phpstan analyse --no-progress --memory-limit=512M
+
+  # Security Audit
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+
+      - name: Install Dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Run Security Audit
+        run: composer audit
+
+  # Deploy to Fly.io (only on main branch after tests pass)
+  deploy:
+    needs: [test, security]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    concurrency:
+      group: production
+      cancel-in-progress: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Fly.io CLI
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Deploy to Fly.io
+        run: flyctl deploy --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+
+      - name: Run Migrations
+        run: flyctl ssh console -C "php artisan migrate --force --database=platform"
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+
+      - name: Clear Cache
+        run: flyctl ssh console -C "php artisan optimize:clear"
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}

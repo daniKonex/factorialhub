@@ -1,0 +1,58 @@
+app = 'factorialhub'
+primary_region = 'mad'
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  APP_ENV = "production"
+  APP_DEBUG = "false"
+  APP_URL = "https://factorialhub.fly.dev"
+  LOG_CHANNEL = "stderr"
+  LOG_LEVEL = "info"
+  DB_CONNECTION = "platform"
+  DB_PLATFORM_CONNECTION = "platform"
+  DB_TENANT_CONNECTION = "tenant"
+  CACHE_DRIVER = "redis"
+  SESSION_DRIVER = "redis"
+  QUEUE_CONNECTION = "redis"
+  BROADCAST_CONNECTION = "log"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = 'suspend'
+  auto_start_machines = true
+  min_machines_running = 1
+  max_machines_running = 5
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 25
+    hard_limit = 50
+
+[[vm]]
+  memory = '1gb'
+  cpu_kind = 'shared'
+  cpus = 2
+
+[processes]
+  web = "apache2-foreground"
+  worker = "php artisan queue:work --sleep=3 --tries=3 --max-time=3600 --queue=sync,sync-critical,sync-low"
+  scheduler = "supercronic /etc/crontab"
+
+[deploy]
+  release_command = "php artisan migrate --force --database=platform"
+
+[[services]]
+  internal_port = 8080
+  processes = ["web"]
+  protocol = "tcp"
+
+  [[services.ports]]
+    handlers = ["http"]
+    port = 80
+
+  [[services.ports]]
+    handlers = ["tls", "http"]
+    port = 443

@@ -1,0 +1,72 @@
+# Git
+.git
+.gitignore
+
+# Documentation
+*.md
+docs/
+README.md
+
+# Development files
+.env
+.env.*
+!.env.example
+.phpunit.cache
+.phpunit.result.cache
+.phpactor.json
+.editorconfig
+
+# Node
+node_modules
+npm-debug.log
+yarn-error.log
+package-lock.json
+yarn.lock
+
+# Build artifacts
+/public/build
+/public/hot
+
+# Storage (will be created at runtime)
+/storage/app/public/*
+!/storage/app/public/.gitkeep
+/storage/framework/cache/data/*
+!/storage/framework/cache/data/.gitkeep
+/storage/framework/sessions/*
+!/storage/framework/sessions/.gitkeep
+/storage/framework/testing/*
+!/storage/framework/testing/.gitkeep
+/storage/framework/views/*
+!/storage/framework/views/.gitkeep
+/storage/logs/*
+!/storage/logs/.gitkeep
+
+# Vendor (installed during build)
+/vendor
+
+# IDE
+.idea
+.vscode
+.fleet
+.nova
+.zed
+
+# Docker
+Dockerfile*
+docker-compose*.yml
+docker/
+.dockerignore
+
+# Testing
+tests/
+phpunit.xml
+
+# CI/CD
+.github/
+
+# Misc
+*.log
+*.swp
+*.swo
+*~
+.DS_Store

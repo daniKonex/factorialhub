@@ -1,0 +1,196 @@
+version: '3.8'
+
+services:
+  # PHP Application
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    container_name: factorialhub-app
+    restart: unless-stopped
+    working_dir: /var/www/html
+    volumes:
+      - .:/var/www/html
+      - ./docker/php/local.ini:/usr/local/etc/php/conf.d/local.ini
+    networks:
+      - factorialhub-network
+    environment:
+      - APP_ENV=local
+      - APP_DEBUG=true
+      - DB_CONNECTION=platform
+      - DB_PLATFORM_HOST=mysql
+      - DB_PLATFORM_PORT=3306
+      - DB_PLATFORM_DATABASE=factorialhub_platform
+      - DB_PLATFORM_USERNAME=root
+      - DB_PLATFORM_PASSWORD=secret
+      - DB_TENANT_HOST=mysql
+      - DB_TENANT_PORT=3306
+      - DB_TENANT_USERNAME=root
+      - DB_TENANT_PASSWORD=secret
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Nginx Web Server
+  nginx:
+    image: nginx:alpine
+    container_name: factorialhub-nginx
+    restart: unless-stopped
+    ports:
+      - "8000:80"
+    volumes:
+      - .:/var/www/html
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    networks:
+      - factorialhub-network
+    depends_on:
+      - app
+
+  # MySQL Database
+  mysql:
+    image: mysql:8.0
+    container_name: factorialhub-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: secret
+      MYSQL_DATABASE: factorialhub_platform
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d
+    networks:
+      - factorialhub-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p$$MYSQL_ROOT_PASSWORD"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Redis Cache & Queue
+  redis:
+    image: redis:7-alpine
+    container_name: factorialhub-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - factorialhub-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Queue Worker
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    container_name: factorialhub-worker
+    restart: unless-stopped
+    working_dir: /var/www/html
+    command: php artisan queue:work --sleep=3 --tries=3 --timeout=60 --queue=default,sync,sync-critical
+    volumes:
+      - .:/var/www/html
+    networks:
+      - factorialhub-network
+    environment:
+      - APP_ENV=local
+      - DB_CONNECTION=platform
+      - DB_PLATFORM_HOST=mysql
+      - DB_PLATFORM_PORT=3306
+      - DB_PLATFORM_DATABASE=factorialhub_platform
+      - DB_PLATFORM_USERNAME=root
+      - DB_PLATFORM_PASSWORD=secret
+      - DB_TENANT_HOST=mysql
+      - DB_TENANT_PORT=3306
+      - DB_TENANT_USERNAME=root
+      - DB_TENANT_PASSWORD=secret
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Scheduler
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    container_name: factorialhub-scheduler
+    restart: unless-stopped
+    working_dir: /var/www/html
+    command: sh -c "while true; do php artisan schedule:run; sleep 60; done"
+    volumes:
+      - .:/var/www/html
+    networks:
+      - factorialhub-network
+    environment:
+      - APP_ENV=local
+      - DB_CONNECTION=platform
+      - DB_PLATFORM_HOST=mysql
+      - DB_PLATFORM_PORT=3306
+      - DB_PLATFORM_DATABASE=factorialhub_platform
+      - DB_PLATFORM_USERNAME=root
+      - DB_PLATFORM_PASSWORD=secret
+      - DB_TENANT_HOST=mysql
+      - DB_TENANT_PORT=3306
+      - DB_TENANT_USERNAME=root
+      - DB_TENANT_PASSWORD=secret
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Testing Service
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    container_name: factorialhub-test
+    working_dir: /var/www/html
+    volumes:
+      - .:/var/www/html
+    networks:
+      - factorialhub-network
+    environment:
+      - APP_ENV=testing
+      - DB_CONNECTION=platform
+      - DB_PLATFORM_HOST=mysql
+      - DB_PLATFORM_PORT=3306
+      - DB_PLATFORM_DATABASE=factorialhub_test_platform
+      - DB_PLATFORM_USERNAME=root
+      - DB_PLATFORM_PASSWORD=secret
+      - DB_TENANT_HOST=mysql
+      - DB_TENANT_PORT=3306
+      - DB_TENANT_USERNAME=root
+      - DB_TENANT_PASSWORD=secret
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+    profiles:
+      - test
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  mysql-data:
+  redis-data:
+
+networks:
+  factorialhub-network:
+    driver: bridge
